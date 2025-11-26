@@ -1,0 +1,170 @@
+<!doctype html>
+<html lang="hi">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>AI Photo Resize — Free (Client)</title>
+  <style>
+    :root{--bg:#f3f6fb;--card:#fff;--accent:#1e90ff}
+    body{margin:0;font-family:Arial,Helvetica,sans-serif;background:var(--bg);padding:18px}
+    .wrap{max-width:980px;margin:18px auto;background:var(--card);padding:18px;border-radius:12px;box-shadow:0 8px 28px rgba(16,24,40,0.06)}
+    h1{margin:0 0 8px;font-size:22px}
+    p.lead{color:#444;margin:6px 0 16px}
+    .row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+    input[type=file]{padding:8px;border-radius:8px;border:1px solid #ddd;background:#fff}
+    select,button{padding:10px;border-radius:8px;border:1px solid #dcdcdc;background:#fff}
+    button{cursor:pointer}
+    .btn-primary{background:var(--accent);color:#fff;border:0}
+    #preview{display:block;width:100%;margin-top:14px;border-radius:8px;border:1px solid #e8e8e8;object-fit:contain}
+    .info{font-size:13px;color:#666;margin-top:10px}
+    .controls{margin-bottom:10px}
+    .hint{margin-top:8px;color:#777;font-size:13px}
+    footer{margin-top:18px;color:#666;font-size:13px}
+    @media (max-width:640px){ .row{flex-direction:column;align-items:stretch} }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <h1>Photo Resize — Free (No AI)</h1>
+    <p class="lead">Upload image → select social size → Resize (no cropping). Empty areas are filled with blurred extension (client-side).</p>
+
+    <div class="controls row">
+      <input id="file" type="file" accept="image/*" />
+      <select id="ratio">
+        <option value="1:1">Instagram / Square (1:1)</option>
+        <option value="9:16">Story / Reel (9:16)</option>
+        <option value="16:9">YouTube Thumb (16:9)</option>
+        <option value="4:5">Facebook Post (4:5)</option>
+        <option value="2:1">Cover (2:1)</option>
+      </select>
+      <select id="size">
+        <option value="720">720 px (small)</option>
+        <option value="1024" selected>1024 px (good)</option>
+        <option value="1536">1536 px (larger)</option>
+      </select>
+      <button id="resize" class="btn-primary">Resize</button>
+      <button id="download" style="display:none">Download</button>
+    </div>
+
+    <div id="status" class="info"></div>
+    <canvas id="canvas" style="display:none"></canvas>
+    <img id="preview" alt="Result preview will appear here" />
+
+    <div class="hint">
+      Tip: Agar subject ko crop nahi karna, to image ko center me rakhe. Ye tool background ko blur-extend karke gap fill karta hai — AI outpaint nahi.
+    </div>
+
+    <footer>
+      <strong>Limitations:</strong> Client-side blur extend is visual — agar aapko real generated background chahiye to backend & AI zaruri hoga.<br/>
+      <span style="color:#999">You can add ads (AdSense) or a donate/pay button by editing this file later.</span>
+    </footer>
+  </div>
+
+<script>
+  const fileEl = document.getElementById('file');
+  const ratioEl = document.getElementById('ratio');
+  const sizeEl = document.getElementById('size');
+  const resizeBtn = document.getElementById('resize');
+  const downloadBtn = document.getElementById('download');
+  const status = document.getElementById('status');
+  const canvas = document.getElementById('canvas');
+  const preview = document.getElementById('preview');
+
+  let lastDataUrl = null;
+
+  function parseRatio(r) {
+    const [w,h] = r.split(':').map(Number);
+    return {w,h};
+  }
+
+  resizeBtn.onclick = () => {
+    const f = fileEl.files[0];
+    if(!f) { alert('Kripya image choose karein'); return; }
+    status.innerText = 'Image load ho rahi hai...';
+    const img = new Image();
+    img.onload = () => {
+      status.innerText = 'Processing...';
+      const {w:hRatio, h:unused} = {};//no-op
+      const ratio = parseRatio(ratioEl.value);
+      const targetW = parseInt(sizeEl.value,10);
+      const targetH = Math.round((targetW * ratio.h) / ratio.w);
+
+      canvas.width = targetW;
+      canvas.height = targetH;
+      const ctx = canvas.getContext('2d');
+
+      // Step 1: fill with blurred stretched background
+      // We'll create a temp canvas, draw the image stretched to fill, then blur by stacking transparent draws
+      const bg = document.createElement('canvas');
+      bg.width = targetW;
+      bg.height = targetH;
+      const bgc = bg.getContext('2d');
+
+      // compute scale to cover (cover: fill entire target)
+      const scaleCover = Math.max(targetW / img.width, targetH / img.height);
+      const cw = img.width * scaleCover;
+      const ch = img.height * scaleCover;
+      const cx = (targetW - cw) / 2;
+      const cy = (targetH - ch) / 2;
+      bgc.drawImage(img, cx, cy, cw, ch);
+
+      // cheap blur: draw multiple scaled layers with low alpha
+      for(let i=0;i<8;i++){
+        bgc.globalAlpha = 0.08;
+        const spread = 6 + i*3;
+        bgc.drawImage(bg, -spread, -spread, targetW + spread*2, targetH + spread*2);
+      }
+      bgc.globalAlpha = 1.0;
+
+      // Now draw background to main canvas
+      ctx.drawImage(bg, 0, 0);
+
+      // Step 2: draw the original image centered with contain (no crop)
+      const scaleContain = Math.min(targetW / img.width, targetH / img.height);
+      const iw = Math.round(img.width * scaleContain);
+      const ih = Math.round(img.height * scaleContain);
+      const ix = Math.round((targetW - iw) / 2);
+      const iy = Math.round((targetH - ih) / 2);
+
+      // Optionally add a soft vignette behind subject for nicer blending
+      // draw image
+      ctx.drawImage(img, ix, iy, iw, ih);
+
+      // Optional: add light edge blending to reduce hard edges (draw translucent blurred copy behind)
+      const edge = document.createElement('canvas');
+      edge.width = iw;
+      edge.height = ih;
+      const ed = edge.getContext('2d');
+      // draw scaled image larger and blur-ish
+      for(let s=0;s<6;s++){
+        ed.globalAlpha = 0.08;
+        ed.drawImage(img, -s*2, -s*2, iw + s*4, ih + s*4);
+      }
+      // place behind (destination-over)
+      ctx.globalCompositeOperation = 'destination-over';
+      ctx.drawImage(edge, ix, iy, iw, ih);
+      ctx.globalCompositeOperation = 'source-over';
+
+      // Done: show preview
+      lastDataUrl = canvas.toDataURL('image/jpeg', 0.92);
+      preview.src = lastDataUrl;
+      downloadBtn.style.display = 'inline-block';
+      status.innerText = 'Ready — Preview below. Click Download to save.';
+    };
+    img.onerror = () => {
+      alert('Image load failed — try different image or smaller file.');
+      status.innerText = '';
+    };
+    img.src = URL.createObjectURL(f);
+  };
+
+  downloadBtn.onclick = () => {
+    if(!lastDataUrl) return;
+    const a = document.createElement('a');
+    a.href = lastDataUrl;
+    a.download = 'resized.jpg';
+    a.click();
+  };
+</script>
+</body>
+</html>
